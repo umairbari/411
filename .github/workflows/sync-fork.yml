@@ -1,0 +1,77 @@
+name: Sync Fork with Upstream
+
+on:
+  schedule:
+    # Run every day at 2 AM UTC
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync-fork:
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Add upstream remote
+        run: |
+          git remote add upstream ${{ github.server_url }}/${{ github.repository }}.git
+          # Extract the original repository from the fork
+          UPSTREAM_REPO=$(git remote -v | grep origin | head -1 | awk '{print $2}')
+          # For forks, the upstream is typically the parent repo
+          # This script assumes the fork info is available
+          echo "Syncing with upstream..."
+
+      - name: Sync with upstream main/master
+        run: |
+          # Try to sync with main first, then master
+          DEFAULT_BRANCH=$(git symbolic-ref refs/remotes/origin/HEAD | sed 's@^refs/remotes/origin/@@')
+          echo "Default branch: $DEFAULT_BRANCH"
+          
+          git fetch origin
+          git checkout $DEFAULT_BRANCH
+          
+          # Try to pull from upstream if it exists
+          if git remote get-url upstream 2>/dev/null; then
+            git fetch upstream
+            git merge upstream/$DEFAULT_BRANCH --no-edit || true
+          fi
+          
+          git push origin $DEFAULT_BRANCH
+
+      - name: Create Pull Request if behind
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { data: repo } = await github.rest.repos.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+            });
+            
+            if (repo.fork && repo.parent) {
+              const defaultBranch = repo.default_branch;
+              const { data: comparison } = await github.rest.repos.compareCommits({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                base: `${repo.parent.owner.login}:${repo.parent.default_branch}`,
+                head: `${context.repo.owner}:${defaultBranch}`,
+              });
+              
+              if (comparison.behind_by > 0) {
+                console.log(`Fork is ${comparison.behind_by} commits behind upstream`);
+              } else {
+                console.log('Fork is up to date with upstream');
+              }
+            }
